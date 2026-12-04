@@ -188,3 +188,63 @@ describe("inertia plugin", () => {
         });
     });
 });
+
+describe("dev server cors", () => {
+    function serve(options: InertiaRepriseOptions | undefined, userConfig: UserConfig = {}): UserConfig {
+        const hook = own(options).config as (
+            c: UserConfig,
+            env: { command: string; mode: string; isSsrBuild: boolean },
+        ) => UserConfig | undefined | null;
+        return hook(userConfig, { command: "serve", mode: "development", isSsrBuild: false }) ?? {};
+    }
+
+    function origins(config: UserConfig) {
+        const cors = config.server?.cors;
+        return typeof cors === "object" ? cors.origin : undefined;
+    }
+
+    /** A Symfony app with a bundle inside it; returns the bundle's root. */
+    function bundleInApp(env = "DEFAULT_URI=http://shop.test/\n") {
+        const root = mkdtempSync(join(tmpdir(), "ir-cors-"));
+        const bundle = join(root, "packages", "bundle");
+        mkdirSync(bundle, { recursive: true });
+        writeFileSync(join(root, "composer.json"), "{}");
+        writeFileSync(join(root, ".env"), env);
+        return { root, bundle };
+    }
+
+    it("allows the app's DEFAULT_URI, found by searching up from the Vite root", () => {
+        const { bundle } = bundleInApp("DEFAULT_URI=https://shop.example.com/\n");
+        expect(origins(serve(undefined, { root: bundle }))).toContain("https://shop.example.com");
+    });
+
+    it("reads .env from the envDir option", () => {
+        const { root } = bundleInApp("DEFAULT_URI=https://shop.example.com\n");
+        const elsewhere = mkdtempSync(join(tmpdir(), "ir-cors-root-"));
+        expect(origins(serve({ envDir: root }, { root: elsewhere }))).toContain("https://shop.example.com");
+        expect(origins(serve({ envDir: false }, { root }))).not.toContain("https://shop.example.com");
+    });
+
+    it("appends the cors option to the defaults", () => {
+        const { bundle } = bundleInApp();
+        const list = origins(serve({ cors: "https://extra.example" }, { root: bundle }));
+        expect(list).toContain("https://extra.example");
+        expect(list).toContain("http://shop.test");
+    });
+
+    it("leaves a configured server.cors alone, and is off with cors: false", () => {
+        const { bundle } = bundleInApp();
+        expect(serve(undefined, { root: bundle, server: { cors: false } }).server).toBeUndefined();
+        expect(serve({ cors: false }, { root: bundle }).server).toBeUndefined();
+    });
+
+    it("keeps the default input alongside the cors settings", () => {
+        const { bundle } = bundleInApp();
+        expect(serve(undefined, { root: bundle }).build?.rolldownOptions?.input).toEqual({ app: "assets/app.js" });
+    });
+
+    it("is not set for builds", () => {
+        const { bundle } = bundleInApp();
+        expect(config(undefined, false, { root: bundle }).server).toBeUndefined();
+    });
+});
